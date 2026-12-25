@@ -1,6 +1,14 @@
 # Changelog
 
 ### master
+- bugfix: remove leftover `set -x` debug switch from plugin entry script
+- bugfix: concurrent-save lock is now held for the whole save (background
+  subshell releases it on exit); fix trap quoting and clean up stale locks
+- bugfix: detect other tmux servers via live server sockets instead of
+  counting `ps | grep ^tmux` lines, so transient tmux client commands no
+  longer silently disable auto-save / auto-restore
+- bugfix: auto-restore polls for the resurrect restore script path (up to
+  ~5s) instead of a hardcoded `sleep 1`, fixing skipped restores on slow boots
 - bugfix: "auto restore" feature stopped working
 - bugfix: prevent race condition when auto-saving with locks (@v9v)
 - Multiple users on a system can now each run continuum on their own.

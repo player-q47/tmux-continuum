@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 
-set -x
-
 CURRENT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 
 source "$CURRENT_DIR/scripts/helpers.sh"
@@ -19,12 +17,9 @@ handle_tmux_automatic_start() {
 }
 
 another_tmux_server_running() {
-	if just_started_tmux_server; then
-		another_tmux_server_running_on_startup
-	else
-		# script loaded after tmux server start can have multiple clients attached
-		[ "$(number_tmux_processes_except_current_server)" -gt "$(number_current_server_client_processes)" ]
-	fi
+	# Socket-based detection (see helpers.sh) is accurate both at server
+	# startup and later, so the old client-counting heuristic is not needed.
+	another_tmux_server_running_on_startup
 }
 
 delay_saving_environment_on_first_plugin_load() {
