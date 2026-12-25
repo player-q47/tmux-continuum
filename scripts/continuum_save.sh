@@ -28,28 +28,55 @@ enough_time_since_last_run_passed() {
 
 fetch_and_run_tmux_resurrect_save_script() {
 	local resurrect_save_script_path="$(get_tmux_option "$resurrect_save_path_option" "")"
-	if [ -n "$resurrect_save_script_path" ]; then
-		"$resurrect_save_script_path" "quiet" >/dev/null 2>&1 &
-		set_last_save_timestamp
+	if [ -z "$resurrect_save_script_path" ]; then
+		# nothing to run: don't leak the lock acquired in main()
+		release_lock
+		return 0
 	fi
+	# Run the save synchronously inside a lock-protected background subshell.
+	# The parent exits immediately so the tmux status-right interpolation
+	# never blocks, while the lock stays held until the save really finishes.
+	# The EXIT trap releases the lock even when the save script fails.
+	(
+		trap release_lock EXIT
+		set_last_save_timestamp
+		"$resurrect_save_script_path" "quiet" >/dev/null 2>&1
+	) >/dev/null 2>&1 &
+}
+
+# Global (not local): the background subshell's EXIT trap needs it.
+lock_dir=""
+lock_stale_minutes=10
+
+release_lock() {
+	# rmdir only removes the directory if empty; we never put files in it.
+	rmdir "$lock_dir" 2>/dev/null
 }
 
 acquire_lock() {
 	# Sometimes tmux starts multiple saves in parallel. We want only one
 	# save to be running, otherwise we can get corrupted saved state.
-	local lockdir_prefix="/tmp/tmux-continuum-$(current_tmux_server_pid)-lock-"
-	# The following implements a lock that auto-expires after 100...200s.
-	local lock_generation=$((`date +%s` / 100))
-	local lockdir1="${lockdir_prefix}${lock_generation}"
-	local lockdir2="${lockdir_prefix}$(($lock_generation + 1))"
-	if mkdir "$lockdir1"; then
-		trap "rmdir "$lockdir1"" EXIT
-		if mkdir "$lockdir2"; then
-			trap "rmdir "$lockdir1" "$lockdir2"" EXIT
+	# mkdir is atomic on both Linux and macOS: exactly one caller wins.
+	lock_dir="/tmp/tmux-continuum-$(current_tmux_server_pid)-lock"
+	local attempt=0
+	while [ "$attempt" -lt 2 ]; do
+		if mkdir "$lock_dir" 2>/dev/null; then
 			return 0
 		fi
-	fi
-	return 1  # Someone else has the lock.
+		# Lock already held. If it is stale (holder died without cleanup,
+		# e.g. SIGKILL or reboot), remove it and retry the atomic mkdir once.
+		# `find -prune -mmin -print` is portable across GNU and BSD/macOS.
+		# NOTE: stale stealing has a small residual race, see below.
+		if [ -n "$(find "$lock_dir" -prune -mmin +"$lock_stale_minutes" -print 2>/dev/null)" ]; then
+			# rmdir for our (empty) lock dirs; rm -f fallback in case a
+			# stray regular file/symlink ever occupies the lock path.
+			rmdir "$lock_dir" 2>/dev/null || rm -f "$lock_dir" 2>/dev/null
+		else
+			return 1
+		fi
+		attempt=$((attempt + 1))
+	done
+	return 1
 }
 
 main() {
